@@ -1,0 +1,432 @@
+// Sistema de Fondo Revolvente - Hospital Civil de Guadalajara
+// Esquema de base de datos completo
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== USUARIOS Y ROLES ====================
+
+enum UserRole {
+  ADMIN           // Administrador del sistema
+  COMPRADOR_DSA   // Comprador DSA - crea solicitudes
+  MIEMBRO_CAA     // Miembro CAA - autoriza solicitudes
+  FINANZAS        // Recursos Financieros - validación fiscal
+  ALMACEN         // Almacén - recepción de bienes
+  CONSULTA_DSA    // Consulta DSA - solo lectura
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  username      String   @unique
+  password      String   // Hash de contraseña
+  name          String
+  role          UserRole @default(COMPRADOR_DSA)
+  department    String?  // Servicio/Área
+  phone         String?
+  avatar        String?  // URL de avatar
+  active        Boolean  @default(true)
+  lastLogin     DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relaciones
+  requestsCreated      Request[]        @relation("RequestsCreatedBy")
+  requestsAssigned     Request[]        @relation("RequestsAssignedTo")
+  milestones           Milestone[]
+  notifications        Notification[]
+  stateTransitions     StateTransition[]
+  quoteApprovals       Quote[]
+  documents            Document[]
+  auditLogs            AuditLog[]
+}
+
+// ==================== SOLICITUDES ====================
+
+enum RequestStatus {
+  // Fase 1: Recepción y Validación Inicial
+  RECEPCIONADO
+  EN_VALIDACION_INICIAL
+  VALIDADO_INICIALMENTE
+  RECHAZADO_INICIAL
+  
+  // Fase 2: Autorización CAA
+  EN_AUTORIZACION_CAA
+  AUTORIZADO_CAA
+  RECHAZADO_CAA
+  
+  // Fase 3: Estudio de Mercado / Cotización
+  EN_COTIZACION
+  COTIZACIONES_COMPLETAS
+  EN_SELECCION_PROVEEDOR
+  
+  // Fase 4: Generación de Pedido
+  ORDEN_COMPRA_GENERADA
+  ORDEN_COMPRA_ENVIADA
+  
+  // Fase 5: Entrega de Bienes
+  EN_ENTREGA
+  ENTREGA_PARCIAL
+  ENTREGA_COMPLETA
+  
+  // Fase 6: Validación Fiscal
+  EN_VALIDACION_CFDI
+  CFDI_VALIDADO
+  CFDI_RECHAZADO
+  
+  // Fase 7: Pago
+  EN_PAGO
+  PAGO_PROCESADO
+  
+  // Fase 8: Cierre
+  CERRADO
+  CANCELADO
+}
+
+enum RequestPhase {
+  RECEPCION          // Fase 1
+  AUTORIZACION_CAA   // Fase 2
+  COTIZACION         // Fase 3
+  ORDEN_COMPRA       // Fase 4
+  ENTREGA            // Fase 5
+  VALIDACION_FISCAL  // Fase 6
+  PAGO               // Fase 7
+  CIERRE             // Fase 8
+}
+
+enum AssetType {
+  MATERIAL
+  SERVICIO
+  EQUIPO
+}
+
+model Request {
+  id                    String        @id @default(cuid())
+  folio                 String        @unique // DSA-2026-XXX
+  
+  // Datos del solicitante
+  requestingService     String        // Servicio/Área solicitante
+  officeNumber          String?       // Número de oficio
+  receptionDate         DateTime      @default(now())
+  fiscalYear            Int           @default(2026)
+  
+  // Concepto de adquisición
+  description           String        // Descripción general
+  assetType             AssetType     @default(MATERIAL)
+  
+  // Monto y validaciones
+  totalAmount           Float         @default(0)
+  maxAmount             Float         @default(75000) // Límite $75,000 MXN
+  exceedsLimit          Boolean       @default(false)
+  fragmentationAlert    Boolean       @default(false)
+  fragmentationDetails  String?       // JSON con detalles de fraccionamiento
+  
+  // Estado del ciclo de vida
+  status                RequestStatus @default(RECEPCIONADO)
+  phase                 RequestPhase  @default(RECEPCION)
+  
+  // Fechas clave
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  closedAt              DateTime?
+  
+  // Bloqueo de edición
+  isLocked              Boolean       @default(false)
+  lockedBy              String?
+  lockedAt              DateTime?
+  
+  // Relaciones
+  createdById           String
+  createdBy             User          @relation("RequestsCreatedBy", fields: [createdById], references: [id])
+  assignedToId          String?
+  assignedTo            User?         @relation("RequestsAssignedTo", fields: [assignedToId], references: [id])
+  
+  items                 RequestItem[]
+  quotes                Quote[]
+  milestones            Milestone[]
+  stateTransitions      StateTransition[]
+  documents             Document[]
+  payments              Payment[]
+}
+
+model RequestItem {
+  id              String   @id @default(cuid())
+  requestId       String
+  request         Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  
+  productCode     String?  // Código de producto
+  description     String
+  quantity        Float
+  unit            String   @default("PZA")
+  estimatedPrice  Float
+  subtotal        Float
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==================== PROVEEDORES ====================
+
+model Provider {
+  id              String   @id @default(cuid())
+  businessName    String   // Nombre comercial
+  rfc             String   @unique
+  legalName       String?  // Razón social
+  
+  // Contacto
+  address         String?
+  phone           String?
+  email           String?
+  website         String?
+  contactName     String?  // Representante
+  
+  // Categorización
+  category        String?  // Giro/categoría
+  notes           String?
+  
+  // Validación fiscal
+  satValidated    Boolean  @default(false)
+  satValidatedAt  DateTime?
+  
+  // Estado
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relaciones
+  quotes          Quote[]
+}
+
+// ==================== COTIZACIONES ====================
+
+model Quote {
+  id              String   @id @default(cuid())
+  requestId       String
+  request         Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  providerId      String
+  provider        Provider @relation(fields: [providerId], references: [id])
+  
+  // Detalles de cotización
+  quoteNumber     String?  // Número de cotización del proveedor
+  description     String
+  totalAmount     Float
+  deliveryDays    Int      @default(0)
+  paymentTerms    String?  // Condiciones de pago
+  validityDays    Int?     // Vigencia de la cotización
+  
+  // Estado
+  isSelected      Boolean  @default(false) // Proveedor seleccionado
+  selectionReason String?  // Justificación de selección
+  
+  // Documento
+  documentUrl     String?  // URL del PDF de cotización
+  
+  // Auditoría
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Usuario que aprobó
+  approvedById    String?
+  approvedBy      User?    @relation(fields: [approvedById], references: [id])
+}
+
+// ==================== HITOS ====================
+
+enum MilestoneType {
+  // Fase 1: Recepción
+  RECEPCION_OFICIO
+  VALIDACION_DOCUMENTACION
+  ASIGNACION_COMPRADOR
+  
+  // Fase 2: Autorización CAA
+  ENVIO_CAA
+  REVISION_CAA
+  AUTORIZACION_CAA
+  RECHAZO_CAA
+  
+  // Fase 3: Cotización
+  SOLICITUD_COTIZACIONES
+  RECEPCION_COTIZACION_1
+  RECEPCION_COTIZACION_2
+  RECEPCION_COTIZACION_3
+  CUADRO_COMPARATIVO
+  SELECCION_PROVEEDOR
+  
+  // Fase 4: Orden de compra
+  GENERACION_ORDEN
+  ENVIO_ORDEN_PROVEEDOR
+  CONFIRMACION_PROVEEDOR
+  
+  // Fase 5: Entrega
+  SEGUIMIENTO_ENTREGA
+  RECEPCION_ALMACEN
+  VERIFICACION_CALIDAD
+  
+  // Fase 6: Validación fiscal
+  CARGA_CFDI
+  VALIDACION_SAT
+  CONFIRMACION_CFDI
+  
+  // Fase 7: Pago
+  TRAMITE_PAGO
+  AUTORIZACION_PAGO
+  TRANSFERENCIA_REALIZADA
+  
+  // Fase 8: Cierre
+  COMPLEMENTO_PAGO
+  CIERRE_EXPEDIENTE
+  ARCHIVADO
+}
+
+model Milestone {
+  id              String        @id @default(cuid())
+  requestId       String
+  request         Request       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  
+  type            MilestoneType
+  phase           RequestPhase
+  
+  // Estado del hito
+  completed       Boolean       @default(false)
+  completedAt     DateTime?
+  
+  // Detalles
+  notes           String?
+  
+  // Usuario que registró
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+}
+
+// ==================== TRANSICIONES DE ESTADO ====================
+
+model StateTransition {
+  id              String        @id @default(cuid())
+  requestId       String
+  request         Request       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  
+  fromStatus      RequestStatus?
+  toStatus        RequestStatus
+  
+  notes           String?
+  
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  
+  createdAt       DateTime      @default(now())
+}
+
+// ==================== DOCUMENTOS ====================
+
+model Document {
+  id              String   @id @default(cuid())
+  requestId       String
+  request         Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  
+  name            String
+  type            String   // PDF, XLSX, etc.
+  size            Int      // Bytes
+  url             String   // URL del documento
+  
+  // Metadatos
+  category        String?  // oficio, cotizacion, cfdi, etc.
+  description     String?
+  
+  uploadedById    String
+  uploadedBy      User     @relation(fields: [uploadedById], references: [id])
+  
+  createdAt       DateTime @default(now())
+}
+
+// ==================== PAGOS ====================
+
+model Payment {
+  id              String   @id @default(cuid())
+  requestId       String
+  request         Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  
+  amount          Float
+  paymentDate     DateTime?
+  paymentMethod   String?  // Transferencia, Cheque, etc.
+  reference       String?  // Referencia bancaria
+  
+  // CFDI relacionado
+  cfdiUuid        String?  // UUID del CFDI
+  
+  status          String   @default("PENDIENTE") // PENDIENTE, PROCESADO, CANCELADO
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==================== NOTIFICACIONES ====================
+
+enum NotificationType {
+  STATUS_CHANGE
+  MILESTONE_COMPLETED
+  ASSIGNMENT
+  ALERT_LIMIT
+  FRAGMENTATION_DETECTED
+  CAA_REVIEW_REQUIRED
+  PAYMENT_PROCESSED
+  SYSTEM_ALERT
+}
+
+model Notification {
+  id              String            @id @default(cuid())
+  userId          String
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type            NotificationType
+  title           String
+  message         String
+  
+  // Referencia relacionada
+  requestId       String?
+  
+  // Estado
+  read            Boolean           @default(false)
+  readAt          DateTime?
+  
+  createdAt       DateTime          @default(now())
+}
+
+// ==================== AUDITORÍA ====================
+
+model AuditLog {
+  id              String   @id @default(cuid())
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id])
+  
+  action          String   // CREATE, UPDATE, DELETE, TRANSITION
+  entity          String   // Request, Provider, Quote, etc.
+  entityId        String?
+  
+  oldValue        String?  // JSON
+  newValue        String?  // JSON
+  
+  ipAddress       String?
+  userAgent       String?
+  
+  createdAt       DateTime @default(now())
+}
+
+// ==================== CONFIGURACIÓN DEL SISTEMA ====================
+
+model SystemConfig {
+  id              String   @id @default(cuid())
+  key             String   @unique
+  value           String
+  description     String?
+  
+  updatedAt       DateTime @updatedAt
+}
